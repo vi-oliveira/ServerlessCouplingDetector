@@ -109,48 +109,364 @@ IGNORED_DIRS: Set[str] = {
     "vendor",
 }
 
-# Step 5: Event publishing / emitting method patterns
-ORIGIN_CALL_PATTERNS: List[re.Pattern[str]] = [
+TEST_PATH_SEGMENTS: Set[str] = {
+    "test",
+    "tests",
+    "__tests__",
+    "e2e",
+    "spec",
+    "specs",
+    "fixtures",
+    "mocks",
+    "__mocks__",
+}
+
+# Generic programming / data-structure / HTTP / UI words that must NOT act as
+# standalone provider evidence when extracted from PROVIDER_KEYWORDS.
+GENERIC_STOPWORDS: Set[str] = {
+    "action",
+    "actions",
+    "api",
+    "app",
+    "async",
+    "batch",
+    "branch",
+    "bucket",
+    "buckets",
+    "bus",
+    "cache",
+    "callback",
+    "channel",
+    "choice",
+    "client",
+    "cloud",
+    "cloudfront",
+    "config",
+    "configuration",
+    "construct",
+    "consumer",
+    "context",
+    "create",
+    "data",
+    "default",
+    "delete",
+    "delivery",
+    "dispatch",
+    "distribution",
+    "domain",
+    "emit",
+    "emitter",
+    "end",
+    "endpoint",
+    "enqueue",
+    "environment",
+    "error",
+    "event",
+    "events",
+    "execution",
+    "fail",
+    "filter",
+    "flash",
+    "flow",
+    "function",
+    "functions",
+    "get",
+    "group",
+    "handle",
+    "handler",
+    "header",
+    "headers",
+    "hook",
+    "hooks",
+    "host",
+    "http",
+    "https",
+    "id",
+    "image",
+    "index",
+    "input",
+    "insert",
+    "instance",
+    "integration",
+    "invoke",
+    "item",
+    "job",
+    "key",
+    "keys",
+    "lambda",
+    "link",
+    "list",
+    "log",
+    "map",
+    "match",
+    "message",
+    "messages",
+    "method",
+    "mode",
+    "model",
+    "module",
+    "name",
+    "next",
+    "node",
+    "notification",
+    "notifications",
+    "object",
+    "objects",
+    "on",
+    "operation",
+    "option",
+    "options",
+    "origin",
+    "origins",
+    "output",
+    "parallel",
+    "param",
+    "params",
+    "pass",
+    "path",
+    "pattern",
+    "payload",
+    "pipeline",
+    "policy",
+    "prefix",
+    "process",
+    "producer",
+    "provider",
+    "publish",
+    "publisher",
+    "put",
+    "query",
+    "queue",
+    "queues",
+    "read",
+    "receive",
+    "record",
+    "records",
+    "region",
+    "request",
+    "requests",
+    "resource",
+    "resources",
+    "response",
+    "responses",
+    "result",
+    "retry",
+    "role",
+    "root",
+    "route",
+    "rule",
+    "rules",
+    "run",
+    "runtime",
+    "scan",
+    "schedule",
+    "scheduled",
+    "schema",
+    "search",
+    "select",
+    "send",
+    "sender",
+    "server",
+    "service",
+    "services",
+    "session",
+    "set",
+    "source",
+    "sources",
+    "stack",
+    "start",
+    "startat",
+    "state",
+    "states",
+    "status",
+    "step",
+    "steps",
+    "storage",
+    "store",
+    "stream",
+    "streams",
+    "string",
+    "subject",
+    "subscribe",
+    "subscription",
+    "succeed",
+    "suffix",
+    "sync",
+    "table",
+    "target",
+    "targets",
+    "task",
+    "tasks",
+    "template",
+    "time",
+    "timer",
+    "timeout",
+    "token",
+    "topic",
+    "topics",
+    "transition",
+    "tree",
+    "trie",
+    "trigger",
+    "triggers",
+    "type",
+    "update",
+    "url",
+    "user",
+    "util",
+    "utils",
+    "value",
+    "values",
+    "version",
+    "wait",
+    "web",
+    "webhook",
+    "worker",
+    "workflow",
+    "workflows",
+    "write",
+}
+
+# Frontend UI directories & framework imports (never serverless backend event handlers)
+FRONTEND_PATH_SEGMENTS: Set[str] = {
+    "admin-ui",
+    "frontend",
+    "front-end",
+    "web-ui",
+    "webui",
+    "client",
+    "components",
+    "hooks",
+    "pages",
+    "views",
+    "styles",
+    "public",
+}
+
+FRONTEND_IMPORT_RE = re.compile(
+    r"""(?:from\s+['"](?:react|react-dom|vue|@angular|svelte|@cloudscape-design|@mui|antd|next)(?:/[^'"]*)?['"]|"""
+    r"""require\s*\(\s*['"](?:react|react-dom|vue|@angular|svelte|@cloudscape-design|@mui|antd)['"]\s*\))"""
+)
+
+# IaC-in-code markers (AWS CDK, Pulumi, CDKTF)
+IAC_CODE_IMPORT_RE = re.compile(
+    r"""(?:from\s+['"](?:aws-cdk-lib|@aws-cdk/|constructs|@pulumi/|cdktf)(?:[^'"]*)?['"]|"""
+    r"""require\s*\(\s*['"](?:aws-cdk-lib|@aws-cdk/|constructs|@pulumi/|cdktf)(?:[^'"]*)?['"]\s*\)|"""
+    r"""^\s*(?:import|from)\s+(?:aws_cdk|constructs|pulumi|cdktf)\b)""",
+    re.MULTILINE,
+)
+
+# CloudFormation Custom Resource lifecycle handlers (deployment-time hooks, not runtime events)
+CFN_CUSTOM_RESOURCE_RE = re.compile(
+    r"\b(?:CloudFormationCustomResourceEvent|CloudFormationCustomResourceCreateEvent|"
+    r"CloudFormationCustomResourceUpdateEvent|CloudFormationCustomResourceDeleteEvent|"
+    r"CloudFormationCustomResourceResponse|cfnresponse|cfn-response)\b"
+)
+
+# Read-only storage, database, and telemetry query operations (do NOT emit events)
+STORAGE_READ_EXCLUSION_RE = re.compile(
+    r"\b(?:GetObjectCommand|HeadObjectCommand|ListObjectsCommand|ListObjectsV2Command|"
+    r"getObject|headObject|listObjects|listObjectsV2|getSignedUrl|"
+    r"download_file|download_fileobj|download_as_bytes|download_as_text|download_to_filename|"
+    r"GetCommand|BatchGetCommand|TransactGetCommand|GetItemCommand|BatchGetItemCommand|"
+    r"TransactGetItemsCommand|QueryCommand|ScanCommand|getItem|batchGetItem|get_item|batch_get_item|"
+    r"GetMetricDataCommand|GetMetricStatisticsCommand|ListMetricsCommand|"
+    r"GetQueryResultsCommand|StartQueryCommand|DescribeAlarmsCommand|"
+    r"getMetricData|getMetricStatistics|get_metric_data|get_metric_statistics)\b"
+)
+
+# CDN / HTTP "Origin" identifiers (image/HTTP origin server, NOT event sourcing producer)
+CDN_ORIGIN_TERM_RE = re.compile(
+    r"\b(?:OriginFetcher|ImageOrigin|S3Origin|HttpOrigin|OriginGroup|OriginRequestPolicy|"
+    r"OriginAccessIdentity|OriginAccessControl|originUrl|originHost|originPath|originId|"
+    r"originHeaders|fetchOrigin|getOrigin|Access-Control-Allow-Origin)\b",
+    re.IGNORECASE,
+)
+
+# Step 5A: Direct Message / Event Broker Publishing APIs (always Origin)
+BROKER_ORIGIN_CALL_PATTERNS: List[re.Pattern[str]] = [
+    # AWS SDK v3 messaging, event bus, and stream commands
     re.compile(
-        r"\b(?:publish|publishBatch|publishMessage|publishMessages|"
-        r"send|sendMessage|send_message|sendBatch|send_batch|"
+        r"\bnew\s+(?:PublishCommand|PublishBatchCommand|SendMessageCommand|"
+        r"SendMessageBatchCommand|PutEventsCommand|PutRecordCommand|PutRecordsCommand)\s*\("
+    ),
+    # Provider-specific publisher / broker client calls
+    re.compile(
+        r"\b(?:sns|sqs|eventbridge|events|kinesis|pubsub|servicebus|eventgrid|kafka|mqtt|nats|rabbitmq|amqp)"
+        r"[A-Za-z0-9_.]*\.(?:publish|publishBatch|publishMessage|publishMessages|"
+        r"sendMessage|send_message|sendBatch|send_batch|sendMessages|send_messages|"
+        r"putEvents|put_events|putEvent|put_event|putRecord|put_record|putRecords|put_records|"
+        r"putMessages|enqueue|produce)\s*\(",
+        re.IGNORECASE,
+    ),
+    # PascalCase / snake_case provider SDK methods
+    re.compile(
+        r"\b(?:publishBatch|publishMessage|publishMessages|"
+        r"sendMessage|send_message|sendBatch|send_batch|"
         r"putEvents|put_events|PutEvents|putEvent|put_event|"
         r"putRecord|put_record|PutRecord|putRecords|put_records|PutRecords|"
-        r"putMessages|PutMessages|emit|fire|enqueue|produce|"
-        r"RaiseEventAsync|raiseEvent|dispatchEvent)\s*\(",
-        re.IGNORECASE,
+        r"putMessages|PutMessages|RaiseEventAsync)\s*\("
     ),
 ]
 
-# Step 6: Event destination signatures, parameters, decorators, and consumer calls
-DESTINATION_PARAM_PATTERNS: List[re.Pattern[str]] = [
+# Step 5B: Database State-Mutation APIs (Origin ONLY when verified against an active DB Change Stream)
+DB_STREAM_MUTATION_PATTERNS: List[re.Pattern[str]] = [
     re.compile(
-        r"\b(?:event|events|record|records|message|messages|batch|"
-        r"cloudEvent|cloud_event|snsEvent|sqsEvent|s3Event|dynamoEvent|"
-        r"kinesisEvent|eventGridEvent|pubsubMessage|storageObjectData)\b",
+        r"\bnew\s+(?:PutCommand|UpdateCommand|DeleteCommand|BatchWriteCommand|TransactWriteCommand|"
+        r"PutItemCommand|UpdateItemCommand|DeleteItemCommand|BatchWriteItemCommand|"
+        r"TransactWriteItemsCommand)\s*\("
+    ),
+    re.compile(
+        r"\b(?:dynamo|dynamodb|ddb|docClient|documentClient)"
+        r"[A-Za-z0-9_.]*\.(?:put|update|delete|batchWrite|transactWrite|"
+        r"putItem|updateItem|deleteItem|batchWriteItem|transactWriteItems|"
+        r"put_item|update_item|delete_item|batch_write_item|transact_write_items)\s*\(",
         re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:putItem|updateItem|deleteItem|batchWriteItem|transactWriteItems|"
+        r"put_item|update_item|delete_item|batch_write_item|transact_write_items)\s*\("
     ),
 ]
 
-DESTINATION_HANDLER_PATTERNS: List[re.Pattern[str]] = [
-    re.compile(
-        r"(?:\.addEventSource\s*\(|"
-        r"\bnew\s+(?:Dynamo|S3|Sqs|Sns|Kinesis|Kafka|ManagedKafka|SelfManagedKafka)EventSource\s*\()"
-    ),
-    re.compile(
-        r"(?:@(?:app\.|functions_framework\.|cloud_event|event_handler|"
-        r"service_bus_topic_trigger|service_bus_queue_trigger|event_grid_trigger|"
-        r"blob_trigger|queue_trigger|cosmos_db_trigger|event_hub_trigger)|"
-        r"\[(?:FunctionName|Function|ServiceBusTrigger|EventGridTrigger|"
-        r"QueueTrigger|BlobTrigger|CosmosDBTrigger|EventHubTrigger)\b|"
-        r"\b(?:lambda_handler|handleEvent|handle_event|processEvent|process_event|"
-        r"onEvent|on_event|onMessagePublished|onObjectFinalized|onDocumentCreated|"
-        r"onDocumentUpdated|onDocumentDeleted|receive_message|receiveMessage|"
-        r"consumeMessage|acknowledge|queueHandler|scheduledHandler)\b|"
-        r"\b(?:async\s+)?queue\s*\(\s*batch\b|\b(?:async\s+)?scheduled\s*\(\s*controller\b)",
-        re.IGNORECASE,
-    ),
-]
+# Sentinel / control-record markers in single-table DynamoDB DAOs (not domain event mutations)
+DB_CONTROL_RECORD_CONTEXT_RE = re.compile(
+    r"(?:\b(?:DEFAULT_POLICY|DEFAULT_POLICY_KEY|DEFAULT_POLICY_PK|DEFAULT_POLICY_SK|"
+    r"DEFAULT_KEY|DEFAULT_MARKER|DEFAULT_RECORD|DEFAULT_ITEM|"
+    r"CONTROL_RECORD|CONTROL_ITEM|LOCK_KEY|SENTINEL|MUTEX|SINGLETON|defaultPolicyKey)\b|"
+    r"['\"](?:DEFAULT|DEFAULT_POLICY|CONTROL|LOCK|UNIQUE)#?['\"])",
+    re.IGNORECASE,
+)
+
+# --- Table-level verification of DB-stream Origins (Step 5B) -----------------
+# A plain data-modifying call (Put/Update/Delete) is NOT event sourcing by itself.
+# It only emits an event when the table it writes to has a change stream enabled.
+STREAM_IN_BLOCK_RE = re.compile(
+    r"\bstream\s*[:=]|\bStreamViewType\b|\bStreamSpecification\b|"
+    r"\bstream_specification\b|\bstream_view_type\b|\bstream_enabled\b"
+)
+# CDK / Pulumi style table constructs (TS/JS/Python): new dynamodb.Table(...), dynamodb.Table(...)
+IAC_TABLE_CONSTRUCT_RE = re.compile(r"(?:\bnew\s+)?(?:\w+\.)*(?:Table|TableV2|GlobalTable)\s*\(")
+# CloudFormation / SAM / Terraform table declarations
+CONFIG_TABLE_DECL_RE = re.compile(
+    r"AWS::DynamoDB::(?:Table|GlobalTable)|AWS::Serverless::SimpleTable|"
+    r"resource\s+\"aws_dynamodb_table\"|\"aws_dynamodb_table\""
+)
+CONFIG_STREAM_RE = re.compile(
+    r"StreamSpecification|stream_enabled|stream_view_type|StreamViewType"
+)
+TABLE_NAME_EXPR_RE = re.compile(
+    r"\b(?:TableName|tableName|table_name)\b(?:\s*[:=]\s*([^,\n}]+))?"
+)
+PY_TABLE_RESOURCE_RE = re.compile(r"\.Table\(\s*([^)\n]+)\)")
+ENV_ALIAS_RE = re.compile(r"\b([A-Z][A-Z0-9_]{2,})\b['\"]?\s*[:=]\s*(.+)$")
+# Tokens that carry no information about WHICH table is meant
+TABLE_GENERIC_TOKENS: Set[str] = {
+    "process", "env", "this", "self", "table", "tables", "name", "const", "config",
+    "environment", "environ", "getenv", "get", "ddb", "dynamo", "dynamodb", "aws",
+    "props", "dao", "the", "stack", "arn", "ref", "scope", "args", "undefined",
+    "string", "null", "none", "default", "new", "var", "let",
+}
 
 DECLARATIVE_ORIGIN_PATTERNS: List[re.Pattern[str]] = [
     re.compile(
@@ -158,9 +474,45 @@ DECLARATIVE_ORIGIN_PATTERNS: List[re.Pattern[str]] = [
     ),
 ]
 
+# Step 6: Event Destination signatures, typed events, decorators, and trigger bindings
+STRONG_DESTINATION_PARAM_RE = re.compile(
+    r"\b(?:SNSEvent|SQSEvent|S3Event|DynamoDBStreamEvent|KinesisStreamEvent|"
+    r"EventBridgeEvent|ScheduledEvent|MSKEvent|SelfManagedKafkaEvent|"
+    r"EventGridEvent|ServiceBusReceivedMessage|CloudEvent|PubsubMessage|"
+    r"StorageObjectData|snsEvent|sqsEvent|s3Event|dynamoEvent|kinesisEvent|"
+    r"eventGridEvent|pubsubMessage|storageObjectData)\b"
+)
+
+STRONG_DESTINATION_HANDLER_PATTERNS: List[re.Pattern[str]] = [
+    # CDK / IaC event source & trigger bindings
+    re.compile(
+        r"(?:\.addEventSource\s*\(|"
+        r"\.addEventNotification\s*\(|"
+        r"\.addSubscription\s*\(|"
+        r"\bnew\s+(?:Dynamo|S3|Sqs|Sns|Kinesis|Kafka|ManagedKafka|SelfManagedKafka)EventSource\s*\(|"
+        r"\bnew\s+(?:events\.)?Rule\s*\(|"
+        r"\bnew\s+(?:lambda\.)?EventSourceMapping\s*\()"
+    ),
+    # Framework decorators, attributes, and provider trigger bindings
+    re.compile(
+        r"(?:@(?:functions_framework\.cloud_event|cloud_event|event_handler|"
+        r"service_bus_topic_trigger|service_bus_queue_trigger|event_grid_trigger|"
+        r"blob_trigger|queue_trigger|cosmos_db_trigger|event_hub_trigger)|"
+        r"\[(?:ServiceBusTrigger|EventGridTrigger|QueueTrigger|BlobTrigger|"
+        r"CosmosDBTrigger|EventHubTrigger)\b|"
+        r"\b(?:onMessagePublished|onObjectFinalized|onObjectArchived|onObjectDeleted|"
+        r"onDocumentCreated|onDocumentUpdated|onDocumentDeleted|"
+        r"receive_message|receiveMessage|consumeMessage)\s*\(|"
+        r"\b(?:async\s+)?queue\s*\(\s*batch\b|\b(?:async\s+)?scheduled\s*\(\s*controller\b)"
+    ),
+]
+
 # Step 7: Proprietary orchestration APIs and workflow primitives
 ORCHESTRATOR_CALL_PATTERNS: List[re.Pattern[str]] = [
     re.compile(
+        r"\b(?:new\s+(?:StartExecutionCommand|StartSyncExecutionCommand|"
+        r"SendTaskSuccessCommand|SendTaskFailureCommand|SendTaskHeartbeatCommand|"
+        r"StopExecutionCommand)\s*\(|"
         r"\b(?:StartExecution|start_execution|StartSyncExecution|start_sync_execution|"
         r"SendTaskSuccess|send_task_success|SendTaskFailure|send_task_failure|"
         r"StartNewAsync|ScheduleNewOrchestrationInstanceAsync|"
@@ -171,14 +523,26 @@ ORCHESTRATOR_CALL_PATTERNS: List[re.Pattern[str]] = [
         r"step\.do|step\.sleep|step\.sleepUntil|step\.waitForEvent|"
         r"WorkflowEntrypoint|OrchestrationTrigger|DurableOrchestrationContext|"
         r"IDurableOrchestrationContext|TaskOrchestrationContext|DurableTaskClient|"
-        r"SFNClient|StepFunctionsClient)\b"
+        r"SFNClient|StepFunctionsClient)\b)"
+    ),
+]
+
+# IaC construct lines that represent non-trigger infrastructure wiring (must be ignored)
+IAC_IGNORED_CONSTRUCT_PATTERNS: List[re.Pattern[str]] = [
+    re.compile(r"\b(?:PolicyStatement|addToRolePolicy|ManagedPolicy|Role|ServicePrincipal)\b"),
+    re.compile(r"\.grant[A-Z]\w*\s*\("),
+    re.compile(r"\b(?:addEnvironment|environment\s*:)\b"),
+    re.compile(
+        r"\b(?:CloudFrontWebDistribution|CloudFrontToApiGatewayToLambda|cloudfront\.Distribution|"
+        r"S3Origin|HttpOrigin|OriginGroup|OriginRequestPolicy|CachePolicy|ResponseHeadersPolicy)\b"
     ),
 ]
 
 # Direct function-to-function invocation patterns (Steps 13 & 17)
 DIRECT_INVOCATION_PATTERNS: List[re.Pattern[str]] = [
     re.compile(
-        r"(?:\.invoke|InvokeFunction|invoke_function|invokeAction|fn\s+invoke)\s*\(",
+        r"(?:\bnew\s+InvokeCommand\s*\(|\.(?:invoke|invokeAsync)\s*\(|"
+        r"\b(?:InvokeFunction|invoke_function|invokeAction|fn\s+invoke)\s*\()",
         re.IGNORECASE,
     ),
 ]
@@ -247,7 +611,7 @@ class FunctionUnit:
     file_path: str
     language: str
     name: str
-    kind: str  # function, method, lambda, orchestration_definition
+    kind: str  # function, method, lambda, orchestration_definition, iac_construct
     start_line: int
     end_line: int
     params: str
@@ -263,6 +627,8 @@ class FunctionUnit:
     invoked_targets: Set[str] = field(default_factory=set)
     orchestrated_targets: Set[str] = field(default_factory=set)
     has_provider_evidence: bool = False
+    has_strong_coupling_api: bool = False
+    has_verified_stream_origin: bool = False
     is_isolated: bool = False
 
 
@@ -397,7 +763,7 @@ class GitHubRepoClient:
             if parts & IGNORED_DIRS:
                 continue
             size = int(item.get("size", 0))
-            if size == 0 or size > 1_000_000:  # Skip empty or >1MB generated/minified blobs
+            if size == 0 or size > 1_000_000:
                 continue
             rf = RepoFile(path=path, sha=item["sha"], size=size)
             if rf.is_code or rf.is_config_or_iac:
@@ -455,7 +821,6 @@ class FunctionExtractor:
             except SyntaxError:
                 return cls._extract_python_regex_fallback(repo_file)
 
-        # Attempt tree-sitter AST extraction if available in environment
         if tree_sitter_languages is not None:
             try:
                 units = cls._extract_tree_sitter_ast(repo_file)
@@ -464,7 +829,6 @@ class FunctionExtractor:
             except Exception:
                 pass
 
-        # Language-specific regex fallback when AST parsing is unavailable or fails
         if lang in {"javascript", "typescript", "java", "csharp", "go", "php"}:
             return cls._extract_brace_language_regex(repo_file)
         if lang == "ruby":
@@ -691,12 +1055,12 @@ class FunctionExtractor:
             "javascript": re.compile(
                 r"(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)|"
                 r"(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?\(([^)]*)\)\s*=>|"
-                r"^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{"
+                r"^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{\s*$"
             ),
             "typescript": re.compile(
                 r"(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]+>)?\s*\(([^)]*)\)|"
                 r"(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?\(([^)]*)\)\s*(?::[^=]+)?=>|"
-                r"^\s*(?:public|private|protected|static|async|\s)*([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?::[^{]+)?\{"
+                r"^\s*(?:public|private|protected|static|async|\s)*([A-Za-z_$][\w$]*)\s*(?:<[^>]+>)?\s*\(([^)]*)\)\s*(?::.*)?\{\s*$"
             ),
             "java": re.compile(
                 r"^\s*(?:public|private|protected|static|final|synchronized|abstract|\s)+"
@@ -730,7 +1094,6 @@ class FunctionExtractor:
             if name in control_keywords:
                 continue
 
-            # Capture preceding decorators / attributes (@Annotation or [Attribute])
             start_line = i + 1
             decorators: List[str] = []
             back = i - 1
@@ -739,7 +1102,6 @@ class FunctionExtractor:
                 start_line = back + 1
                 back -= 1
 
-            # Walk forward tracking brace depth to locate function end line
             brace_depth = 0
             opened = False
             end_line = i + 1
@@ -818,8 +1180,12 @@ class ServerlessCouplingAnalyzer:
         self.provider = provider
         self.include_isolated = include_isolated
         self.kw = PROVIDER_KEYWORDS[provider]
+        # Token groups, one per stream-enabled table declared in the repo (see Step 5B)
+        self.stream_table_groups: List[Set[str]] = []
+        # Table tokens injected into DAO/repository classes (super(...) / new XDao(...))
+        self.injected_table_token_sets: List[Set[str]] = []
 
-        # Build compiled keyword matchers for Step 1 and Steps 3–7
+        # Build sanitized keyword matchers (filtering generic words from PROVIDER_KEYWORDS)
         self.step1_terms: Set[str] = self._collect_terms(
             [
                 "event_sources",
@@ -834,7 +1200,7 @@ class ServerlessCouplingAnalyzer:
                 "api_terms",
             ]
         )
-        self.provider_type_terms: Set[str] = self._collect_terms(
+        self.strong_provider_terms: Set[str] = self._collect_terms(
             [
                 "event_types",
                 "event_triggers",
@@ -842,7 +1208,6 @@ class ServerlessCouplingAnalyzer:
                 "orchestration",
                 "orchestration_terms",
                 "sdk",
-                "faas",
             ]
         )
         self.origin_kw_re = self._compile_keyword_regex(
@@ -855,22 +1220,404 @@ class ServerlessCouplingAnalyzer:
             self.kw.get("orchestration", []) + self.kw.get("orchestration_terms", [])
         )
         self.step1_re = self._compile_keyword_regex(list(self.step1_terms))
+        self.strong_provider_re = self._compile_keyword_regex(list(self.strong_provider_terms))
 
     def _collect_terms(self, categories: Iterable[str]) -> Set[str]:
         terms: Set[str] = set()
         for cat in categories:
             for item in self.kw.get(cat, []):
                 cleaned = item.strip()
-                if len(cleaned) >= 3:
-                    terms.add(cleaned)
+                if len(cleaned) < 3:
+                    continue
+                if cleaned.lower() in GENERIC_STOPWORDS:
+                    continue
+                terms.add(cleaned)
         return terms
 
     @staticmethod
     def _compile_keyword_regex(terms: Iterable[str]) -> re.Pattern[str]:
-        escaped = sorted({re.escape(t) for t in terms if len(t.strip()) >= 3}, key=len, reverse=True)
+        escaped = sorted(
+            {
+                re.escape(t.strip())
+                for t in terms
+                if len(t.strip()) >= 3 and t.strip().lower() not in GENERIC_STOPWORDS
+            },
+            key=len,
+            reverse=True,
+        )
         if not escaped:
             return re.compile(r"(?!x)x")
         return re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(escaped) + r")(?![A-Za-z0-9_])")
+
+    @staticmethod
+    def _strip_line_comment(line: str, language: str) -> str:
+        """Strips trailing single-line comments while preserving decorators/strings."""
+        stripped = line.strip()
+        if language in {"python", "ruby", "iac"}:
+            if stripped.startswith("#"):
+                return ""
+            return re.sub(r"\s+#.*$", "", line)
+        if stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+            return ""
+        return re.sub(r"(?<!:)//.*$", "", line)
+
+    # -------------------------------------------------------------------------
+    # DOMAIN EXCLUSION / CONTEXT CLASSIFICATION HELPERS
+    # -------------------------------------------------------------------------
+    @staticmethod
+    def _is_test_file(repo_file: RepoFile) -> bool:
+        """Excludes unit, integration, and e2e test suites / fixtures."""
+        path_obj = Path(repo_file.path)
+        parts = {p.lower() for p in path_obj.parts[:-1]}
+        if parts & TEST_PATH_SEGMENTS:
+            return True
+        lower_name = path_obj.name.lower()
+        return any(
+            lower_name.endswith(suffix)
+            for suffix in (
+                ".test.ts",
+                ".test.js",
+                ".spec.ts",
+                ".spec.js",
+                "_test.py",
+                "_test.go",
+                "test.java",
+                "tests.cs",
+            )
+        )
+
+    @staticmethod
+    def _is_frontend_ui_file(repo_file: RepoFile) -> bool:
+        """Excludes browser-side UI components/hooks (e.g. React hooks, flash messages)."""
+        parts = {p.lower() for p in Path(repo_file.path).parts[:-1]}
+        if repo_file.extension in {".tsx", ".jsx"}:
+            return True
+        if (parts & FRONTEND_PATH_SEGMENTS) and FRONTEND_IMPORT_RE.search(repo_file.content):
+            return True
+        if FRONTEND_IMPORT_RE.search(repo_file.content) and not re.search(
+            r"\b(?:aws-sdk|@aws-sdk|boto3|@azure/|@google-cloud/|aws-lambda)\b",
+            repo_file.content,
+        ):
+            return True
+        return False
+
+    @staticmethod
+    def _is_iac_code_file(repo_file: RepoFile) -> bool:
+        """Identifies IaC-in-code files (AWS CDK, Pulumi, CDKTF constructs/stacks)."""
+        lower_name = Path(repo_file.path).name.lower()
+        if any(
+            lower_name.endswith(suffix)
+            for suffix in (
+                "-construct.ts",
+                "-construct.js",
+                "-stack.ts",
+                "-stack.js",
+                "_construct.py",
+                "_stack.py",
+            )
+        ):
+            return True
+        return bool(IAC_CODE_IMPORT_RE.search(repo_file.content))
+
+    @staticmethod
+    def _is_cfn_custom_resource_unit(unit: FunctionUnit, file_content: str) -> bool:
+        """Detects CloudFormation Custom Resource lifecycle handlers (Create/Update/Delete)."""
+        combined = f"{file_content}\n{unit.body}"
+        if CFN_CUSTOM_RESOURCE_RE.search(combined):
+            return True
+        if (
+            re.search(r"\bRequestType\b", unit.body)
+            and re.search(r"\b(?:ResponseURL|PhysicalResourceId)\b", unit.body)
+        ):
+            return True
+        return False
+
+    @staticmethod
+    def _is_cdn_edge_http_middleware(unit: FunctionUnit) -> bool:
+        """
+        Detects CloudFront Functions / Lambda@Edge HTTP viewer/origin middleware
+        that manipulates synchronous HTTP headers/URIs rather than event streams.
+        """
+        has_http_edge_event = bool(
+            re.search(
+                r"\b(?:CloudFrontRequestEvent|CloudFrontResponseEvent|"
+                r"event\.request\.(?:headers|uri|querystring|cookies|method)|"
+                r"event\.response\.(?:headers|status|statusDescription|cookies))\b",
+                unit.body,
+            )
+        )
+        if not has_http_edge_event:
+            return False
+        has_event_broker_payload = bool(
+            re.search(
+                r"\b(?:Records|detail-type|S3Event|SQSEvent|SNSEvent|KinesisStreamEvent|"
+                r"DynamoDBStreamEvent|EventBridgeEvent)\b",
+                unit.body,
+            )
+        )
+        return not has_event_broker_payload
+
+    @staticmethod
+    def _is_cache_dao_context(file_path: str, file_content: str) -> bool:
+        """Identifies ephemeral cache DAOs/tables whose writes do not trigger event streams."""
+        path_tokens = set(re.split(r"[/\\._-]+", file_path.lower()))
+        if "cache" in path_tokens:
+            return True
+        if re.search(
+            r"\bclass\s+\w*Cache\w*\b|\bCACHE_TABLE\b|\bcacheTable\b",
+            file_content,
+            re.IGNORECASE,
+        ):
+            return True
+        return False
+
+    @staticmethod
+    def _is_non_event_sourced_db_write(
+        unit: FunctionUnit, lines: List[str], offset: int, file_content: str
+    ) -> bool:
+        """
+        Distinguishes standard data-modifying CRUD or auxiliary single-table control
+        records from primary stream-backed entity persistence:
+        1. Sentinel / control / uniqueness lock items (e.g. DEFAULT / DEFAULT_POLICY records).
+        2. DAO subclasses (extends BaseDAO / BaseDao) or methods delegating primary entity
+           CRUD to super.* while issuing direct low-level PutCommand/DeleteCommand calls
+           for auxiliary control records.
+        """
+        start = max(0, offset - 8)
+        end = min(len(lines), offset + 10)
+        local_window = "\n".join(lines[start:end])
+
+        # Check local window and enclosing method body for sentinel/control-record identifiers
+        if DB_CONTROL_RECORD_CONTEXT_RE.search(local_window) or DB_CONTROL_RECORD_CONTEXT_RE.search(
+            unit.body
+        ):
+            return True
+
+        # Check if file defines control/sentinel constants referenced inside the method
+        for const_match in re.finditer(
+            r"\b([A-Z][A-Z0-9_]*(?:DEFAULT|CONTROL|LOCK|SENTINEL|SINGLETON)[A-Z0-9_]*)\b",
+            file_content,
+        ):
+            const_name = const_match.group(1)
+            if re.search(rf"\b{re.escape(const_name)}\b", unit.body):
+                return True
+
+        # Subclasses extending BaseDAO / BaseDao delegate primary entity CRUD to super.*;
+        # direct low-level docClient.send(new PutCommand/DeleteCommand) calls in the subclass
+        # are auxiliary/control writes rather than primary entity persistence
+        if re.search(r"\bextends\s+BaseDao\b", file_content, re.IGNORECASE):
+            return True
+
+        if re.search(r"\bsuper\.(?:create|update|delete|save|put|remove)\s*\(", unit.body):
+            return True
+
+        return False
+
+    # -------------------------------------------------------------------------
+    # TABLE-LEVEL STREAM VERIFICATION (Step 5B)
+    # -------------------------------------------------------------------------
+    @staticmethod
+    def _identifier_tokens(expr: str) -> Set[str]:
+        """Splits camelCase / snake_case / SCREAMING_CASE into informative lowercase tokens."""
+        spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", expr)
+        parts = re.split(r"[^A-Za-z0-9]+", spaced)
+        return {
+            p.lower() for p in parts if len(p) >= 3 and p.lower() not in TABLE_GENERIC_TOKENS
+        }
+
+    @staticmethod
+    def _balanced_block(text: str, open_idx: int, limit: int = 4000) -> str:
+        """Returns text from the bracket at open_idx up to its matching closing bracket."""
+        depth = 0
+        for i in range(open_idx, min(len(text), open_idx + limit)):
+            ch = text[i]
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+                if depth <= 0:
+                    return text[open_idx : i + 1]
+        return text[open_idx : open_idx + limit]
+
+    def collect_stream_enabled_tables(self, files: List[RepoFile]) -> List[Set[str]]:
+        """
+        Finds DynamoDB tables that really have a change stream enabled (CDK/Pulumi
+        constructs, CloudFormation/SAM, Terraform) and returns one identifying token
+        group per table (construct id, variable name, tableName literal, and the
+        environment variables that expose that table to Lambda code).
+        """
+        groups: List[Set[str]] = []
+        env_aliases: List[Tuple[Set[str], Set[str]]] = []
+
+        for rf in files:
+            if self._is_test_file(rf):
+                continue
+            content = rf.content
+
+            for line in content.splitlines():
+                m = ENV_ALIAS_RE.search(line)
+                if m and re.search(r"tableName|tableArn|table_name|table_arn|Ref\b|\.ref\b", m.group(2)):
+                    name_tokens = self._identifier_tokens(m.group(1))
+                    rhs_tokens = self._identifier_tokens(m.group(2))
+                    if name_tokens and rhs_tokens:
+                        env_aliases.append((name_tokens, rhs_tokens))
+
+            if rf.is_code:
+                for m in IAC_TABLE_CONSTRUCT_RE.finditer(content):
+                    block = self._balanced_block(content, m.end() - 1)
+                    if not STREAM_IN_BLOCK_RE.search(block):
+                        continue
+                    if "dynamodb" not in content.lower() and "partitionKey" not in block:
+                        continue
+                    tokens: Set[str] = set()
+                    line_start = content.rfind("\n", 0, m.start()) + 1
+                    var_m = re.search(
+                        r"(\w+)\s*(?::\s*[\w.<>]+)?\s*=\s*$", content[line_start : m.start()]
+                    )
+                    if var_m:
+                        tokens |= self._identifier_tokens(var_m.group(1))
+                    first_str = re.search(r"['\"]([^'\"]+)['\"]", block)
+                    if first_str:
+                        tokens |= self._identifier_tokens(first_str.group(1))
+                    for tn in TABLE_NAME_EXPR_RE.finditer(block):
+                        if tn.group(1):
+                            tokens |= self._identifier_tokens(tn.group(1))
+                    if tokens:
+                        groups.append(tokens)
+
+            elif rf.is_config_or_iac:
+                lines = content.splitlines()
+                for i, line in enumerate(lines):
+                    if not CONFIG_STREAM_RE.search(line):
+                        continue
+                    for j in range(i, max(-1, i - 60), -1):
+                        if not CONFIG_TABLE_DECL_RE.search(lines[j]):
+                            continue
+                        tokens = set()
+                        tf_name = re.search(r'aws_dynamodb_table"\s+"(\w+)"', lines[j])
+                        if tf_name:
+                            tokens |= self._identifier_tokens(tf_name.group(1))
+                        for k in range(j, max(-1, j - 4), -1):
+                            key = re.match(r'^\s*"?([A-Za-z0-9_]+)"?\s*:\s*\{?\s*$', lines[k])
+                            if key and k != j:
+                                tokens |= self._identifier_tokens(key.group(1))
+                                break
+                        for k in range(j, min(len(lines), j + 60)):
+                            for tn in TABLE_NAME_EXPR_RE.finditer(lines[k]):
+                                if tn.group(1):
+                                    tokens |= self._identifier_tokens(tn.group(1))
+                        if tokens:
+                            groups.append(tokens)
+                        break
+
+        # Extend each stream table with the env-var names that expose it to the code
+        for group in groups:
+            for name_tokens, rhs_tokens in env_aliases:
+                if rhs_tokens & group:
+                    group |= name_tokens
+        return groups
+
+    def collect_injected_table_tokens(self, files: List[RepoFile]) -> List[Set[str]]:
+        """
+        Generic repositories (e.g. BaseDao) receive the table name through the constructor.
+        Collect the table identifiers that subclasses / callers pass in, so a write through
+        `this.tableName` can be matched against the stream-enabled tables.
+        """
+        call_re = re.compile(
+            r"\bsuper\s*\(([^)]*)\)|"
+            r"\bnew\s+\w*(?:Dao|DAO|Repository|Repo|Store)\w*\s*(?:<[^>]*>)?\s*\(([^)]*)\)"
+        )
+        result: List[Set[str]] = []
+        for rf in files:
+            if not rf.is_code or self._is_test_file(rf):
+                continue
+            for m in call_re.finditer(rf.content):
+                args = m.group(1) if m.group(1) is not None else m.group(2)
+                for arg in (args or "").split(","):
+                    if re.search(r"table|process\.env|environ", arg, re.IGNORECASE):
+                        tokens = self._identifier_tokens(arg)
+                        if tokens:
+                            result.append(tokens)
+        return result
+
+    @staticmethod
+    def _is_generic_repository_file(file_content: str) -> bool:
+        """A base/generic DAO: does not itself extend another DAO/repository class."""
+        return not re.search(r"\bextends\s+\w*(?:Dao|DAO|Repository)\b", file_content)
+
+    def _resolve_write_table_token_sets(
+        self, lines: List[str], offset: int, unit: FunctionUnit, file_content: str
+    ) -> Tuple[List[Set[str]], bool]:
+        """Best-effort resolution of the written table (identifier tokens, is_parametric)."""
+        raw_line = lines[offset]
+        exprs: List[str] = []
+
+        for p in DB_STREAM_MUTATION_PATTERNS:
+            pm = p.search(raw_line)
+            if not pm:
+                continue
+            text = "\n".join(lines[offset:])
+            block = self._balanced_block(text, pm.end() - 1)
+            for tn in TABLE_NAME_EXPR_RE.finditer(block):
+                exprs.append(tn.group(1) or "TableName")
+            break
+
+        if not exprs:  # command built in a variable beforehand: look at the whole method
+            for tn in TABLE_NAME_EXPR_RE.finditer(unit.body):
+                exprs.append(tn.group(1) or "TableName")
+            for tm in PY_TABLE_RESOURCE_RE.finditer(unit.body):
+                exprs.append(tm.group(1))
+            for tm in PY_TABLE_RESOURCE_RE.finditer(file_content):
+                exprs.append(tm.group(1))
+
+        token_sets: List[Set[str]] = []
+        parametric = False
+        for expr in exprs:
+            tokens = self._identifier_tokens(expr)
+            if not tokens:
+                # generic identifier such as `this.tableName`: resolve its assignment in the file
+                idents = re.findall(r"[A-Za-z_]\w*", expr)
+                ident = idents[-1] if idents else ""
+                if ident:
+                    for am in re.finditer(
+                        rf"(?:this\.|self\.)?\b{re.escape(ident)}\b\s*(?::[^=\n]+)?=\s*([^;\n]+)",
+                        file_content,
+                    ):
+                        tokens |= self._identifier_tokens(am.group(1))
+                    for sm in re.finditer(r"\bsuper\s*\(([^)]*)\)", file_content):
+                        tokens |= self._identifier_tokens(sm.group(1))
+            if tokens:
+                token_sets.append(tokens)
+            else:
+                parametric = True  # table name injected at runtime (e.g. this.tableName)
+        return token_sets, parametric
+
+    def _write_targets_stream_table(
+        self, lines: List[str], offset: int, unit: FunctionUnit, file_content: str
+    ) -> bool:
+        """
+        True only when the written table can be resolved AND matches a table that has
+        a change stream enabled. Unresolvable targets are NOT assumed to emit events.
+        """
+        token_sets, parametric = self._resolve_write_table_token_sets(
+            lines, offset, unit, file_content
+        )
+        # 1. Table resolved: it must be a stream-enabled table.
+        for write_tokens in token_sets:
+            if any(write_tokens <= group for group in self.stream_table_groups):
+                return True
+        # 2. Table injected into a generic repository (e.g. BaseDao writing to this.tableName):
+        #    it persists entities for whichever table subclasses pass in, so it is stream-backed
+        #    unless the injected tables are known and none of them has a stream.
+        if parametric and self._is_generic_repository_file(file_content):
+            if not self.stream_table_groups or not self.injected_table_token_sets:
+                return True
+            return any(
+                inj & group
+                for inj in self.injected_table_token_sets
+                for group in self.stream_table_groups
+            )
+        return False
 
     # -------------------------------------------------------------------------
     # STEP 1: Filter repository files containing provider-specific keywords
@@ -879,8 +1626,16 @@ class ServerlessCouplingAnalyzer:
         config_names = {c.lower() for c in self.kw.get("configuration", []) if "." in c}
         candidates: List[RepoFile] = []
         for rf in all_files:
+            if self._is_test_file(rf):
+                continue
+            if rf.is_code and self._is_frontend_ui_file(rf):
+                continue
             fname = Path(rf.path).name.lower()
-            if fname in config_names or self.step1_re.search(rf.content):
+            if (
+                fname in config_names
+                or self.step1_re.search(rf.content)
+                or self.strong_provider_re.search(rf.content)
+            ):
                 candidates.append(rf)
         return candidates
 
@@ -899,7 +1654,7 @@ class ServerlessCouplingAnalyzer:
         )
         channel_re = re.compile(
             r"(?:topic|queue|stream|bucket|table|eventBus|event_bus|bus|arn|TopicArn|QueueUrl|"
-            r"StreamName|EventBusName|FunctionName|StateMachineArn|queue_name|topic_name)\s*[:=]\s*['\"]?([A-Za-z0-9_.:/${}-]+)",
+            r"StreamName|EventBusName|StateMachineArn|queue_name|topic_name)\s*[:=]\s*['\"]?([A-Za-z0-9_.:/${}-]+)",
             re.IGNORECASE,
         )
         asl_task_re = re.compile(
@@ -933,18 +1688,18 @@ class ServerlessCouplingAnalyzer:
                         )
                     )
 
-                if self.orch_kw_re.search(line):
+                if self.orch_kw_re.search(line) or any(
+                    p.search(line) for p in ORCHESTRATOR_CALL_PATTERNS
+                ):
                     orch_matched_lines.add(idx)
                     for t_match in asl_task_re.finditer(line):
                         target_id = t_match.group(1).split(":")[-1].split("/")[-1]
                         orch_targets.add(target_id)
 
-            # Treat explicit State Machine / Workflow definition files as Orchestrator definitions
             if orch_matched_lines and any(
                 k in rf.content
                 for k in (
                     "StartAt",
-                    "States",
                     "AWS::StepFunctions::StateMachine",
                     "AWS::Serverless::StateMachine",
                     "Microsoft.Logic/workflows",
@@ -972,6 +1727,7 @@ class ServerlessCouplingAnalyzer:
                     },
                     orchestrated_targets=orch_targets,
                     has_provider_evidence=True,
+                    has_strong_coupling_api=True,
                 )
                 orch_units.append(unit)
 
@@ -980,69 +1736,203 @@ class ServerlessCouplingAnalyzer:
     # -------------------------------------------------------------------------
     # STEPS 3–8: Classify Functions as Origin, Destination, and/or Orchestrator
     # -------------------------------------------------------------------------
-    def classify_function(self, unit: FunctionUnit, iac_bindings: List[IaCBinding]) -> None:
+    def _classify_iac_construct_unit(
+        self, unit: FunctionUnit, iac_bindings: List[IaCBinding]
+    ) -> None:
+        """
+        Evaluates IaC-in-code constructs (AWS CDK / Pulumi) strictly for event-trigger
+        bindings and state-machine/orchestration definitions, ignoring IAM policies,
+        Lambda environment variables, and CloudFront distribution configurations.
+        """
+        lines = unit.body.splitlines()
+        in_env_block = False
+        env_brace_depth = 0
+
+        for offset, raw_line in enumerate(lines):
+            abs_line = unit.start_line + offset
+            line = self._strip_line_comment(raw_line, unit.language)
+            if not line.strip():
+                continue
+
+            # Track `environment: { ... }` blocks so Lambda env vars are never flagged
+            if re.search(r"\benvironment\s*:\s*\{", line):
+                in_env_block = True
+                env_brace_depth = line.count("{") - line.count("}")
+                if env_brace_depth <= 0:
+                    in_env_block = False
+                continue
+            if in_env_block:
+                env_brace_depth += line.count("{") - line.count("}")
+                if env_brace_depth <= 0:
+                    in_env_block = False
+                continue
+
+            # Ignore IAM permissions, addEnvironment(), and CloudFront distribution/origin setup
+            if any(p.search(line) for p in IAC_IGNORED_CONSTRUCT_PATTERNS):
+                continue
+
+            # Declarative stream origin (e.g. DynamoDB StreamViewType)
+            if any(p.search(line) for p in DECLARATIVE_ORIGIN_PATTERNS):
+                unit.roles.add("Origin")
+                unit.matched_lines["Origin"].add(abs_line)
+                unit.has_provider_evidence = True
+                unit.has_strong_coupling_api = True
+
+            # Event-source / trigger wiring (.addEventSource, S3EventSource, addEventNotification, events.Rule)
+            if any(p.search(line) for p in STRONG_DESTINATION_HANDLER_PATTERNS):
+                unit.roles.add("Destination")
+                unit.matched_lines["Destination"].add(abs_line)
+                unit.has_provider_evidence = True
+                unit.has_strong_coupling_api = True
+                target_match = re.search(
+                    r"(?:addEventSource|addEventNotification|addSubscription|Rule)\s*\(\s*([A-Za-z0-9_.$]+)",
+                    line,
+                )
+                if target_match:
+                    iac_bindings.append(
+                        IaCBinding(
+                            file_path=unit.file_path,
+                            line=abs_line,
+                            binding_type="trigger",
+                            channel_name=target_match.group(1),
+                            target_handler="",
+                            raw_snippet=line.strip(),
+                        )
+                    )
+
+            # Proprietary orchestration constructs (sfn.StateMachine, tasks.LambdaInvoke, etc.)
+            if re.search(
+                r"\b(?:new\s+(?:sfn\.)?StateMachine|CfnStateMachine|sfn\.Chain\.start|"
+                r"new\s+tasks\.(?:LambdaInvoke|StepFunctionsStartExecution|SnsPublish|"
+                r"SqsSendMessage|EventBridgePutEvents))\b",
+                line,
+            ) or any(p.search(line) for p in ORCHESTRATOR_CALL_PATTERNS):
+                unit.roles.add("Orchestrator")
+                unit.matched_lines["Orchestrator"].add(abs_line)
+                unit.has_provider_evidence = True
+                unit.has_strong_coupling_api = True
+
+    def classify_function(
+        self,
+        unit: FunctionUnit,
+        iac_bindings: List[IaCBinding],
+        is_iac_file: bool = False,
+        file_content: str = "",
+        repo_has_db_stream: bool = False,
+    ) -> None:
+        if is_iac_file:
+            unit.kind = "iac_construct"
+            self._classify_iac_construct_unit(unit, iac_bindings)
+            return
+
+        # Skip CDN Edge HTTP header/URI middleware (CloudFront Functions / Lambda@Edge)
+        if self._is_cdn_edge_http_middleware(unit):
+            return
+
+        is_cfn_cr = self._is_cfn_custom_resource_unit(unit, file_content)
+        is_cache_dao = self._is_cache_dao_context(unit.file_path, file_content)
         lines = unit.body.splitlines()
         full_header = f"{' '.join(unit.decorators)} {unit.name}({unit.params})"
 
-        # Check whether function interacts with provider SDKs, event types, triggers, or orchestration
-        provider_hit_in_unit = bool(self.step1_re.search(unit.body))
+        file_has_provider_sdk = bool(
+            self.strong_provider_re.search(file_content) or self.step1_re.search(file_content)
+        )
+        provider_hit_in_unit = bool(
+            self.strong_provider_re.search(unit.body)
+            or self.step1_re.search(unit.body)
+            or file_has_provider_sdk
+        )
 
         # Check if an IaC trigger binds directly to this function name
         iac_triggered = any(
             b.target_handler and b.target_handler.lower() == unit.name.lower()
             for b in iac_bindings
         )
-        if iac_triggered:
+        if iac_triggered and not is_cfn_cr:
             provider_hit_in_unit = True
+            unit.has_strong_coupling_api = True
             unit.roles.add("Destination")
             unit.matched_lines["Destination"].add(unit.start_line)
 
-        # Evaluate signature / parameters / decorators (Step 6)
-        if self.dest_kw_re.search(full_header) or (
-            provider_hit_in_unit
-            and (
-                DESTINATION_PARAM_PATTERNS[0].search(unit.params)
-                or DESTINATION_HANDLER_PATTERNS[0].search(full_header)
-            )
+        # Evaluate signature / parameters / decorators for strong event trigger types
+        if not is_cfn_cr and (
+            STRONG_DESTINATION_PARAM_RE.search(full_header)
+            or any(p.search(full_header) for p in STRONG_DESTINATION_HANDLER_PATTERNS)
         ):
+            provider_hit_in_unit = True
+            unit.has_strong_coupling_api = True
             unit.roles.add("Destination")
             unit.matched_lines["Destination"].add(unit.start_line)
 
-        if self.orch_kw_re.search(full_header):
+        if any(p.search(full_header) for p in ORCHESTRATOR_CALL_PATTERNS):
+            provider_hit_in_unit = True
+            unit.has_strong_coupling_api = True
             unit.roles.add("Orchestrator")
             unit.matched_lines["Orchestrator"].add(unit.start_line)
 
         # Line-by-line scan inside the function body
-        for offset, line in enumerate(lines):
+        for offset, raw_line in enumerate(lines):
             abs_line = unit.start_line + offset
+            line = self._strip_line_comment(raw_line, unit.language)
+            if not line.strip():
+                continue
+
+            # Ignore read-only storage/database/telemetry queries and HTTP/CDN Origin terminology
+            if STORAGE_READ_EXCLUSION_RE.search(line) and not any(
+                p.search(line) for p in ORCHESTRATOR_CALL_PATTERNS
+            ):
+                continue
+            if CDN_ORIGIN_TERM_RE.search(line) and not any(
+                p.search(line) for p in BROKER_ORIGIN_CALL_PATTERNS + ORCHESTRATOR_CALL_PATTERNS
+            ):
+                continue
 
             # Step 5: ORIGIN classification
-            has_origin_call = any(p.search(line) for p in ORIGIN_CALL_PATTERNS)
+            # 5A: Direct message/event broker publishing APIs
+            has_broker_origin = any(p.search(line) for p in BROKER_ORIGIN_CALL_PATTERNS)
             has_declarative_origin = any(p.search(line) for p in DECLARATIVE_ORIGIN_PATTERNS)
-            has_origin_kw = bool(self.origin_kw_re.search(line))
+            if not is_cfn_cr and (has_broker_origin or has_declarative_origin):
+                unit.roles.add("Origin")
+                unit.matched_lines["Origin"].add(abs_line)
+                unit.has_strong_coupling_api = True
+
+            # 5B: Stream-backed entity persistence mutations. A data-modifying call is NOT
+            # Event Sourcing by itself: it is an Origin only if the table it writes to is
+            # verified to have a change stream enabled (table-level check). Cache DAOs,
+            # auxiliary control records, and subclass helper writes remain excluded.
             if (
-                (has_origin_call and provider_hit_in_unit)
-                or has_declarative_origin
-                or (has_origin_kw and "(" in line)
+                not is_cfn_cr
+                and repo_has_db_stream
+                and not is_cache_dao
+                and any(p.search(line) for p in DB_STREAM_MUTATION_PATTERNS)
+                and not self._is_non_event_sourced_db_write(unit, lines, offset, file_content)
+                and self._write_targets_stream_table(lines, offset, unit, file_content)
             ):
                 unit.roles.add("Origin")
                 unit.matched_lines["Origin"].add(abs_line)
+                unit.has_verified_stream_origin = True
 
-            # Step 6: DESTINATION classification
-            has_dest_call = any(p.search(line) for p in DESTINATION_HANDLER_PATTERNS)
-            has_dest_kw = bool(self.dest_kw_re.search(line))
-            if has_dest_kw or (has_dest_call and provider_hit_in_unit):
+            # Step 6: DESTINATION classification (subscribing/consuming event triggers)
+            has_strong_dest = any(
+                p.search(line) for p in STRONG_DESTINATION_HANDLER_PATTERNS
+            ) or bool(STRONG_DESTINATION_PARAM_RE.search(line))
+            if not is_cfn_cr and has_strong_dest:
                 unit.roles.add("Destination")
                 unit.matched_lines["Destination"].add(abs_line)
+                unit.has_strong_coupling_api = True
 
-            # Step 7: ORCHESTRATOR classification
+            # Step 7: ORCHESTRATOR classification (Step Functions / Durable Functions / Workflows)
             has_orch_call = any(p.search(line) for p in ORCHESTRATOR_CALL_PATTERNS)
-            has_orch_kw = bool(self.orch_kw_re.search(line))
-            if has_orch_call or (has_orch_kw and "(" in line):
+            if has_orch_call:
                 unit.roles.add("Orchestrator")
                 unit.matched_lines["Orchestrator"].add(abs_line)
+                unit.has_strong_coupling_api = True
 
-        unit.has_provider_evidence = provider_hit_in_unit or bool(unit.roles)
+        unit.has_provider_evidence = (
+            provider_hit_in_unit
+            or unit.has_strong_coupling_api
+            or unit.has_verified_stream_origin
+        ) and bool(unit.roles)
 
     # -------------------------------------------------------------------------
     # STEPS 9–19: Channel Extraction & Cross-Repository Coupling Verification
@@ -1050,15 +1940,14 @@ class ServerlessCouplingAnalyzer:
     def extract_channels_and_targets(
         self, unit: FunctionUnit, iac_bindings: List[IaCBinding]
     ) -> None:
-        # Extract quoted resource/channel names (topics, queues, streams, buses, activities)
         channel_literal_re = re.compile(
-            r"(?:TopicArn|QueueUrl|QueueName|StreamName|EventBusName|Bucket|TableName|"
-            r"StateMachineArn|FunctionName|topic|queue|stream|bus|channel|subject)\s*[:=]\s*"
+            r"(?:TopicArn|QueueUrl|QueueName|StreamName|EventBusName|"
+            r"StateMachineArn|topic|queue|stream|bus|channel|subject)\s*[:=]\s*"
             r"['\"]([A-Za-z0-9_.:/${}-]+)['\"]",
             re.IGNORECASE,
         )
         env_binding_re = re.compile(
-            r"\b(?:os\.environ(?:\.get)?|process\.env|env)\s*[\[\.(]['\"]?([A-Z0-9_]+)"
+            r"\b(?:os\.environ(?:\.get)?|process\.env|env)\s*[\[\.(]['\"]?([A-Z0-9_]*(?:TOPIC|QUEUE|STREAM|BUS|EVENT|STATE_MACHINE|WORKFLOW)[A-Z0-9_]*)"
         )
         activity_call_re = re.compile(
             r"\b(?:callActivity|CallActivityAsync|callSubOrchestrator|CallSubOrchestratorAsync|"
@@ -1072,7 +1961,6 @@ class ServerlessCouplingAnalyzer:
         for m in env_binding_re.finditer(unit.body):
             extracted_channels.add(m.group(1).lower())
 
-        # Attach IaC-declared channels mapped to this function
         for b in iac_bindings:
             if b.target_handler and b.target_handler.lower() == unit.name.lower():
                 extracted_channels.add(b.channel_name.split(":")[-1].split("/")[-1].lower())
@@ -1082,13 +1970,11 @@ class ServerlessCouplingAnalyzer:
         if "Destination" in unit.roles:
             unit.inbound_channels.update(extracted_channels)
 
-        # Direct function invocations (Steps 13 & 17)
         for p in DIRECT_INVOCATION_PATTERNS:
             if p.search(unit.body):
                 for m in re.finditer(r"['\"]([A-Za-z0-9_.:-]+)['\"]", unit.body):
                     unit.invoked_targets.add(m.group(1).split(":")[-1].lower())
 
-        # Orchestrated activities / sub-orchestrators / tasks (Steps 18 & 19)
         if "Orchestrator" in unit.roles:
             for m in activity_call_re.finditer(unit.body):
                 unit.orchestrated_targets.add(m.group(1).split(":")[-1].lower())
@@ -1098,11 +1984,12 @@ class ServerlessCouplingAnalyzer:
     ) -> List[FunctionUnit]:
         """
         Executes Steps 9–19: cross-references Origins, Destinations, and Orchestrators
-        across the repository via shared channels, IaC triggers, and direct references.
+        across the repository via shared channels, IaC triggers, and direct references,
+        or verifies unambiguous provider-specific event/orchestration API usage.
         """
         origins = [f for f in functions if "Origin" in f.roles]
         destinations = [f for f in functions if "Destination" in f.roles]
-        orchestrators = [f for f in functions if "Orchestrator" in f.roles]
+        has_any_destination = bool(destinations)
 
         all_func_names = {f.name.lower(): f for f in functions if not f.name.startswith("<")}
         iac_channels = {
@@ -1116,7 +2003,7 @@ class ServerlessCouplingAnalyzer:
 
             is_linked = False
 
-            # Steps 9–13: Verify ORIGIN against Destinations, IaC channels, or direct calls
+            # Steps 9–13: Verify ORIGIN against Destinations, IaC channels, or broker API
             if "Origin" in fn.roles:
                 shared_dest = any(
                     (fn.outbound_channels & d.inbound_channels)
@@ -1124,10 +2011,16 @@ class ServerlessCouplingAnalyzer:
                     for d in destinations
                     if d is not fn
                 )
-                if shared_dest or (fn.outbound_channels & iac_channels) or fn.has_provider_evidence:
+                stream_verified = fn.has_verified_stream_origin and has_any_destination
+                if (
+                    shared_dest
+                    or (fn.outbound_channels & iac_channels)
+                    or fn.has_strong_coupling_api
+                    or stream_verified
+                ):
                     is_linked = True
 
-            # Steps 14–17: Verify DESTINATION against Origins, IaC event sources, or direct calls
+            # Steps 14–17: Verify DESTINATION against Origins, IaC event sources, or strong trigger API
             if "Destination" in fn.roles:
                 shared_orig = any(
                     (fn.inbound_channels & o.outbound_channels)
@@ -1135,17 +2028,21 @@ class ServerlessCouplingAnalyzer:
                     for o in origins
                     if o is not fn
                 )
-                if shared_orig or (fn.inbound_channels & iac_channels) or fn.has_provider_evidence:
+                if (
+                    shared_orig
+                    or (fn.inbound_channels & iac_channels)
+                    or fn.has_strong_coupling_api
+                ):
                     is_linked = True
 
-            # Steps 18–19: Verify ORCHESTRATOR against referenced functions/activities
+            # Steps 18–19: Verify ORCHESTRATOR against referenced functions/activities or workflow API
             if "Orchestrator" in fn.roles:
                 linked_tasks = [
                     all_func_names[t]
                     for t in fn.orchestrated_targets
                     if t in all_func_names
                 ]
-                if linked_tasks or fn.has_provider_evidence:
+                if linked_tasks or fn.has_strong_coupling_api:
                     is_linked = True
 
             if is_linked:
@@ -1165,10 +2062,9 @@ class ServerlessCouplingAnalyzer:
         """
         provider_sdk_re = self._compile_keyword_regex(self.kw.get("sdk", []))
 
-        # Identify all non-mitigation (business logic) files and collect their imports
         business_imports_blob: List[str] = []
         for rf in all_files:
-            if not rf.is_code:
+            if not rf.is_code or self._is_test_file(rf):
                 continue
             if self._path_matches_mitigation(rf.path):
                 continue
@@ -1193,7 +2089,6 @@ class ServerlessCouplingAnalyzer:
                 continue
 
             module_stem = Path(fn.file_path).stem
-            # Check if business logic imports this adapter alongside raw provider types
             adapter_imported_with_provider_types = (
                 bool(re.search(rf"\b{re.escape(module_stem)}\b", business_import_text))
                 and business_imports_provider_types
@@ -1220,7 +2115,6 @@ class ServerlessCouplingAnalyzer:
             if fn.is_isolated and not self.include_isolated:
                 continue
 
-            # Collect specific matched lines per role; fallback to function start_line
             emitted_any = False
             for role in role_order:
                 if role not in fn.roles:
@@ -1311,6 +2205,30 @@ def main() -> None:
 
     # Step 2: AST extraction with regex fallbacks + IaC/Orchestration definitions
     iac_bindings, iac_orch_units = analyzer.extract_iac_and_orchestration_defs(candidate_files)
+    file_by_path = {rf.path: rf for rf in candidate_files}
+
+    # Verify that the repository explicitly configures a DB Change Stream + stream consumer
+    repo_has_stream_config = any(
+        re.search(
+            r"\b(?:StreamViewType|StreamSpecification|CosmosDBTrigger|"
+            r"onDocumentCreated|onDocumentUpdated|onDocumentDeleted)\b",
+            rf.content,
+        )
+        for rf in candidate_files
+    )
+    repo_has_stream_consumer = any(
+        re.search(
+            r"\b(?:DynamoEventSource|DynamoDBStreamEvent|CosmosDBTrigger|"
+            r"onDocumentCreated|onDocumentUpdated|onDocumentDeleted)\b",
+            rf.content,
+        )
+        for rf in candidate_files
+    )
+    repo_has_db_stream = repo_has_stream_config and repo_has_stream_consumer
+    # Table-level check: which tables actually have a change stream enabled?
+    analyzer.stream_table_groups = analyzer.collect_stream_enabled_tables(candidate_files)
+    analyzer.injected_table_token_sets = analyzer.collect_injected_table_tokens(all_files)
+
     extracted_functions: List[FunctionUnit] = list(iac_orch_units)
     for rf in candidate_files:
         if rf.is_code:
@@ -1320,7 +2238,16 @@ def main() -> None:
     # Steps 3–19: Classify roles and verify Origin/Destination/Orchestrator links
     for fn in extracted_functions:
         if fn.kind != "orchestration_definition":
-            analyzer.classify_function(fn, iac_bindings)
+            rf = file_by_path.get(fn.file_path)
+            is_iac = analyzer._is_iac_code_file(rf) if rf else False
+            content = rf.content if rf else ""
+            analyzer.classify_function(
+                fn,
+                iac_bindings,
+                is_iac_file=is_iac,
+                file_content=content,
+                repo_has_db_stream=repo_has_db_stream,
+            )
         analyzer.extract_channels_and_targets(fn, iac_bindings)
 
     coupled_functions = analyzer.link_and_verify_couplings(extracted_functions, iac_bindings)
