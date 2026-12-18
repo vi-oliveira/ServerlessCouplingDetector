@@ -2,25 +2,25 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Dict, Iterable, List, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 try:
     from .ProviderKeywordsDict import PROVIDER_KEYWORDS
     from .constants import *
-    from .models import RepoFile, FunctionUnit, IaCBinding
+    from .models import RepoFile, FunctionUnit, IaCBinding, CouplingFinding
 except ImportError:
     from ProviderKeywordsDict import PROVIDER_KEYWORDS
     from constants import *
-    from models import RepoFile, FunctionUnit, IaCBinding
+    from models import RepoFile, FunctionUnit, IaCBinding, CouplingFinding
 
 class ServerlessCouplingAnalyzer:
     def __init__(
         self,
         owner: str,
         repo: str,
-        commit_sha: str,
         provider: str,
         include_isolated: bool = False,
+        commit_sha: str = "",
     ) -> None:
         self.owner = owner
         self.repo = repo
@@ -69,6 +69,19 @@ class ServerlessCouplingAnalyzer:
         )
         self.step1_re = self._compile_keyword_regex(list(self.step1_terms))
         self.strong_provider_re = self._compile_keyword_regex(list(self.strong_provider_terms))
+        self.evidence_category_res: Dict[str, re.Pattern[str]] = {
+            cat: self._compile_keyword_regex(self.kw.get(cat, []))
+            for cat in (
+                "event_sources",
+                "event_types",
+                "event_triggers",
+                "messaging",
+                "orchestration",
+                "orchestration_terms",
+                "sdk",
+                "configuration",
+            )
+        }
 
     def _collect_terms(self, categories: Iterable[str]) -> Set[str]:
         terms: Set[str] = set()
@@ -96,6 +109,53 @@ class ServerlessCouplingAnalyzer:
         if not escaped:
             return re.compile(r"(?!x)x")
         return re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(escaped) + r")(?![A-Za-z0-9_])")
+
+    @staticmethod
+    def _extract_identifiers(text: str) -> Set[str]:
+        tokens: Set[str] = set()
+        for ident in re.findall(
+            r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", text
+        ):
+            if ident.lower() in EVIDENCE_TOKEN_NOISE:
+                continue
+            root = ident.split(".")[0].lower()
+            if root in EVIDENCE_TOKEN_NOISE:
+                continue
+            tokens.add(ident)
+        return tokens
+
+    def _collect_line_keywords(
+        self,
+        line: str,
+        role: str = "",
+        patterns: Iterable[re.Pattern[str]] = (),
+    ) -> Set[str]:
+        keywords: Set[str] = set()
+        if role:
+            for category in ROLE_EVIDENCE_CATEGORIES.get(role, ()):
+                rx = self.evidence_category_res.get(category)
+                if rx is not None:
+                    for match in rx.finditer(line):
+                        keywords.add(match.group(0))
+        for pattern in patterns:
+            for match in pattern.finditer(line):
+                keywords.update(self._extract_identifiers(match.group(0)))
+        return keywords
+
+    def _record_match(
+        self,
+        unit: FunctionUnit,
+        role: str,
+        line_num: int,
+        keywords: Optional[Iterable[str]] = None,
+    ) -> None:
+        unit.roles.add(role)
+        unit.matched_lines.setdefault(role, set()).add(line_num)
+        kw_set = {k for k in (keywords or ()) if k}
+        if not kw_set:
+            kw_set = {f"{role.lower()}_pattern"}
+        role_keywords = unit.matched_keywords.setdefault(role, {})
+        role_keywords.setdefault(line_num, set()).update(kw_set)
 
     @staticmethod
     def _strip_line_comment(line: str, language: str) -> str:
@@ -515,6 +575,7 @@ class ServerlessCouplingAnalyzer:
             lines = rf.content.splitlines()
             current_handler = ""
             orch_matched_lines: Set[int] = set()
+            orch_matched_keywords: Dict[int, Set[str]] = {}
             orch_targets: Set[str] = set()
 
             for idx, line in enumerate(lines, start=1):
@@ -540,6 +601,15 @@ class ServerlessCouplingAnalyzer:
                     p.search(line) for p in ORCHESTRATOR_CALL_PATTERNS
                 ):
                     orch_matched_lines.add(idx)
+                    line_keywords = self._collect_line_keywords(
+                        line,
+                        "Orchestrator",
+                        list(ORCHESTRATOR_CALL_PATTERNS)
+                        + list(IAC_ORCHESTRATOR_CONSTRUCT_PATTERNS),
+                    )
+                    if not line_keywords:
+                        line_keywords = {"orchestrator_pattern"}
+                    orch_matched_keywords[idx] = line_keywords
                     for t_match in asl_task_re.finditer(line):
                         target_id = t_match.group(1).split(":")[-1].split("/")[-1]
                         orch_targets.add(target_id)
@@ -572,6 +642,11 @@ class ServerlessCouplingAnalyzer:
                         "Origin": set(),
                         "Destination": set(),
                         "Orchestrator": orch_matched_lines,
+                    },
+                    matched_keywords={
+                        "Origin": {},
+                        "Destination": {},
+                        "Orchestrator": orch_matched_keywords,
                     },
                     orchestrated_targets=orch_targets,
                     has_provider_evidence=True,
@@ -621,15 +696,22 @@ class ServerlessCouplingAnalyzer:
 
             # Declarative stream origin (e.g. DynamoDB StreamViewType)
             if any(p.search(line) for p in DECLARATIVE_ORIGIN_PATTERNS):
-                unit.roles.add("Origin")
-                unit.matched_lines["Origin"].add(abs_line)
+                keywords = self._collect_line_keywords(
+                    line, "Origin", DECLARATIVE_ORIGIN_PATTERNS
+                )
+                self._record_match(unit, "Origin", abs_line, keywords)
                 unit.has_provider_evidence = True
                 unit.has_strong_coupling_api = True
 
             # Event-source / trigger wiring (.addEventSource, S3EventSource, addEventNotification, events.Rule)
             if any(p.search(line) for p in STRONG_DESTINATION_HANDLER_PATTERNS):
-                unit.roles.add("Destination")
-                unit.matched_lines["Destination"].add(abs_line)
+                keywords = self._collect_line_keywords(
+                    line,
+                    "Destination",
+                    list(STRONG_DESTINATION_HANDLER_PATTERNS)
+                    + [STRONG_DESTINATION_PARAM_RE],
+                )
+                self._record_match(unit, "Destination", abs_line, keywords)
                 unit.has_provider_evidence = True
                 unit.has_strong_coupling_api = True
                 target_match = re.search(
@@ -649,14 +731,16 @@ class ServerlessCouplingAnalyzer:
                     )
 
             # Proprietary orchestration constructs (sfn.StateMachine, tasks.LambdaInvoke, etc.)
-            if re.search(
-                r"\b(?:new\s+(?:sfn\.)?StateMachine|CfnStateMachine|sfn\.Chain\.start|"
-                r"new\s+tasks\.(?:LambdaInvoke|StepFunctionsStartExecution|SnsPublish|"
-                r"SqsSendMessage|EventBridgePutEvents))\b",
-                line,
-            ) or any(p.search(line) for p in ORCHESTRATOR_CALL_PATTERNS):
-                unit.roles.add("Orchestrator")
-                unit.matched_lines["Orchestrator"].add(abs_line)
+            if any(p.search(line) for p in IAC_ORCHESTRATOR_CONSTRUCT_PATTERNS) or any(
+                p.search(line) for p in ORCHESTRATOR_CALL_PATTERNS
+            ):
+                keywords = self._collect_line_keywords(
+                    line,
+                    "Orchestrator",
+                    list(ORCHESTRATOR_CALL_PATTERNS)
+                    + list(IAC_ORCHESTRATOR_CONSTRUCT_PATTERNS),
+                )
+                self._record_match(unit, "Orchestrator", abs_line, keywords)
                 unit.has_provider_evidence = True
                 unit.has_strong_coupling_api = True
 
@@ -692,15 +776,24 @@ class ServerlessCouplingAnalyzer:
         )
 
         # Check if an IaC trigger binds directly to this function name
-        iac_triggered = any(
-            b.target_handler and b.target_handler.lower() == unit.name.lower()
+        matching_bindings = [
+            b
             for b in iac_bindings
-        )
-        if iac_triggered and not is_cfn_cr:
+            if b.target_handler and b.target_handler.lower() == unit.name.lower()
+        ]
+        if matching_bindings and not is_cfn_cr:
             provider_hit_in_unit = True
             unit.has_strong_coupling_api = True
-            unit.roles.add("Destination")
-            unit.matched_lines["Destination"].add(unit.start_line)
+            for binding in matching_bindings:
+                binding_keywords = self._collect_line_keywords(
+                    binding.raw_snippet,
+                    "Destination",
+                    list(STRONG_DESTINATION_HANDLER_PATTERNS)
+                    + [STRONG_DESTINATION_PARAM_RE],
+                )
+                self._record_match(
+                    unit, "Destination", unit.start_line, binding_keywords
+                )
 
         # Evaluate signature / parameters / decorators for strong event trigger types
         if not is_cfn_cr and (
@@ -709,14 +802,23 @@ class ServerlessCouplingAnalyzer:
         ):
             provider_hit_in_unit = True
             unit.has_strong_coupling_api = True
-            unit.roles.add("Destination")
-            unit.matched_lines["Destination"].add(unit.start_line)
+            header_keywords = self._collect_line_keywords(
+                full_header,
+                "Destination",
+                list(STRONG_DESTINATION_HANDLER_PATTERNS)
+                + [STRONG_DESTINATION_PARAM_RE],
+            )
+            self._record_match(unit, "Destination", unit.start_line, header_keywords)
 
         if any(p.search(full_header) for p in ORCHESTRATOR_CALL_PATTERNS):
             provider_hit_in_unit = True
             unit.has_strong_coupling_api = True
-            unit.roles.add("Orchestrator")
-            unit.matched_lines["Orchestrator"].add(unit.start_line)
+            header_keywords = self._collect_line_keywords(
+                full_header, "Orchestrator", ORCHESTRATOR_CALL_PATTERNS
+            )
+            self._record_match(
+                unit, "Orchestrator", unit.start_line, header_keywords
+            )
 
         # Line-by-line scan inside the function body
         for offset, raw_line in enumerate(lines):
@@ -740,8 +842,14 @@ class ServerlessCouplingAnalyzer:
             has_broker_origin = any(p.search(line) for p in BROKER_ORIGIN_CALL_PATTERNS)
             has_declarative_origin = any(p.search(line) for p in DECLARATIVE_ORIGIN_PATTERNS)
             if not is_cfn_cr and (has_broker_origin or has_declarative_origin):
-                unit.roles.add("Origin")
-                unit.matched_lines["Origin"].add(abs_line)
+                origin_patterns = (
+                    list(BROKER_ORIGIN_CALL_PATTERNS)
+                    + list(DECLARATIVE_ORIGIN_PATTERNS)
+                )
+                origin_keywords = self._collect_line_keywords(
+                    line, "Origin", origin_patterns
+                )
+                self._record_match(unit, "Origin", abs_line, origin_keywords)
                 unit.has_strong_coupling_api = True
 
             # 5B: Stream-backed entity persistence mutations. A data-modifying call is NOT
@@ -756,8 +864,10 @@ class ServerlessCouplingAnalyzer:
                 and not self._is_non_event_sourced_db_write(unit, lines, offset, file_content)
                 and self._write_targets_stream_table(lines, offset, unit, file_content)
             ):
-                unit.roles.add("Origin")
-                unit.matched_lines["Origin"].add(abs_line)
+                mutation_keywords = self._collect_line_keywords(
+                    line, "Origin", DB_STREAM_MUTATION_PATTERNS
+                )
+                self._record_match(unit, "Origin", abs_line, mutation_keywords)
                 unit.has_verified_stream_origin = True
 
             # Step 6: DESTINATION classification (subscribing/consuming event triggers)
@@ -765,15 +875,22 @@ class ServerlessCouplingAnalyzer:
                 p.search(line) for p in STRONG_DESTINATION_HANDLER_PATTERNS
             ) or bool(STRONG_DESTINATION_PARAM_RE.search(line))
             if not is_cfn_cr and has_strong_dest:
-                unit.roles.add("Destination")
-                unit.matched_lines["Destination"].add(abs_line)
+                dest_keywords = self._collect_line_keywords(
+                    line,
+                    "Destination",
+                    list(STRONG_DESTINATION_HANDLER_PATTERNS)
+                    + [STRONG_DESTINATION_PARAM_RE],
+                )
+                self._record_match(unit, "Destination", abs_line, dest_keywords)
                 unit.has_strong_coupling_api = True
 
             # Step 7: ORCHESTRATOR classification (Step Functions / Durable Functions / Workflows)
             has_orch_call = any(p.search(line) for p in ORCHESTRATOR_CALL_PATTERNS)
             if has_orch_call:
-                unit.roles.add("Orchestrator")
-                unit.matched_lines["Orchestrator"].add(abs_line)
+                orch_keywords = self._collect_line_keywords(
+                    line, "Orchestrator", ORCHESTRATOR_CALL_PATTERNS
+                )
+                self._record_match(unit, "Orchestrator", abs_line, orch_keywords)
                 unit.has_strong_coupling_api = True
 
         unit.has_provider_evidence = (
@@ -951,13 +1068,16 @@ class ServerlessCouplingAnalyzer:
     # -------------------------------------------------------------------------
     # OUTPUT FORMATTING
     # -------------------------------------------------------------------------
-    def format_permalinks(self, coupled_functions: List[FunctionUnit]) -> List[str]:
+    def build_findings(
+        self, coupled_functions: List[FunctionUnit]
+    ) -> List[CouplingFinding]:
         """
-        Formats deduplicated GitHub permalinks sorted by file path and line number:
-        https://github.com/owner/repo/blob/<sha>/path/to/file#L11 (Orchestrator)
+        Builds deduplicated coupling findings sorted by file path and line number,
+        including roles and the keywords that caused each classification.
         """
         role_order = ("Origin", "Destination", "Orchestrator")
         line_roles: Dict[Tuple[str, int], Set[str]] = {}
+        line_keywords: Dict[Tuple[str, int], Set[str]] = {}
 
         for fn in coupled_functions:
             if fn.is_isolated and not self.include_isolated:
@@ -968,23 +1088,37 @@ class ServerlessCouplingAnalyzer:
                 if role not in fn.roles:
                     continue
                 target_lines = fn.matched_lines.get(role) or {fn.start_line}
+                role_keyword_map = fn.matched_keywords.get(role, {})
                 for ln in target_lines:
-                    line_roles.setdefault((fn.file_path, ln), set()).add(role)
+                    key = (fn.file_path, ln)
+                    line_roles.setdefault(key, set()).add(role)
+                    line_keywords.setdefault(key, set()).update(
+                        role_keyword_map.get(ln, set())
+                    )
                     emitted_any = True
 
             if not emitted_any and fn.roles:
-                line_roles.setdefault((fn.file_path, fn.start_line), set()).update(fn.roles)
+                key = (fn.file_path, fn.start_line)
+                line_roles.setdefault(key, set()).update(fn.roles)
+                for role in fn.roles:
+                    for kw_set in fn.matched_keywords.get(role, {}).values():
+                        line_keywords.setdefault(key, set()).update(kw_set)
 
-        formatted_lines: List[str] = []
-        for (file_path, line_num) in sorted(line_roles.keys(), key=lambda x: (x[0], x[1])):
-            ordered_roles = [r for r in role_order if r in line_roles[(file_path, line_num)]]
-            role_label = ", ".join(ordered_roles)
-            permalink = (
-                f"https://github.com/{self.owner}/{self.repo}/blob/"
-                f"{self.commit_sha}/{file_path}#L{line_num} ({role_label})"
+        findings: List[CouplingFinding] = []
+        for key in sorted(line_roles.keys(), key=lambda item: (item[0], item[1])):
+            file_path, line_num = key
+            ordered_roles = [r for r in role_order if r in line_roles[key]]
+            keywords = sorted(k for k in line_keywords.get(key, set()) if k)
+            if not keywords:
+                keywords = [f"{ordered_roles[0].lower()}_pattern"]
+            findings.append(
+                CouplingFinding(
+                    file_path=file_path,
+                    line=line_num,
+                    roles=ordered_roles,
+                    keywords=keywords,
+                )
             )
-            formatted_lines.append(permalink)
-
-        return formatted_lines
+        return findings
 
 

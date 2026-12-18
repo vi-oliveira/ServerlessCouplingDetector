@@ -1,17 +1,15 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import base64
-import concurrent.futures
 import os
-import re
+import shutil
+import stat
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import List, Optional, Tuple
 from urllib.parse import urlparse
-
-import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 try:
     from .ProviderKeywordsDict import PROVIDER_KEYWORDS
@@ -24,6 +22,7 @@ except ImportError:
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PARENT_ENV_PATH = SCRIPT_DIR.parent / ".env"
+DEFAULT_CACHE_DIR = SCRIPT_DIR.parent / ".coupling_cache" / "repos"
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
@@ -32,7 +31,22 @@ try:
 except ImportError:
     load_dotenv = None
 
-def load_github_token() -> str:
+
+def _handle_remove_readonly(func, path, exc_info) -> None:
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+    except OSError:
+        pass
+
+
+def _remove_tree(path: Optional[Path]) -> None:
+    if path is None or not path.exists():
+        return
+    shutil.rmtree(path, onerror=_handle_remove_readonly)
+
+
+def load_github_token(required: bool = True) -> Optional[str]:
     """Loads GITHUB_TOKEN from ../.env (parent folder) or environment variables."""
     if PARENT_ENV_PATH.exists():
         if load_dotenv is not None:
@@ -53,9 +67,11 @@ def load_github_token() -> str:
         if token:
             return token
 
-    raise RuntimeError(
-        f"GitHub token not found. Set GITHUB_TOKEN in '{PARENT_ENV_PATH}' or in your environment."
-    )
+    if required:
+        raise RuntimeError(
+            f"GitHub token not found. Set GITHUB_TOKEN in '{PARENT_ENV_PATH}' or in your environment."
+        )
+    return None
 
 
 def normalize_provider(provider_input: str) -> str:
@@ -88,99 +104,193 @@ def parse_github_url(repo_url: str) -> Tuple[str, str, Optional[str]]:
 
 
 # =============================================================================
-# GITHUB REST API CLIENT (NO CLONING)
+# LOCAL GIT CLONE CACHE CLIENT
 # =============================================================================
 
 
-class GitHubRepoClient:
-    BASE_URL = "https://api.github.com"
+class LocalRepoClient:
+    """
+    Reuses an existing local clone when present; otherwise clones the repository.
 
-    def __init__(self, token: str, owner: str, repo: str) -> None:
+    With save=True the clone is kept under `.coupling_cache/repos/<owner>/<repo>`.
+    With save=False the clone is created in a temporary directory and removed by
+    `cleanup()` (the CLI calls it in a finally block).
+    """
+
+    def __init__(
+        self,
+        owner: str,
+        repo: str,
+        token: Optional[str] = None,
+        cache_dir: Optional[Path] = None,
+        save: bool = False,
+    ) -> None:
         self.owner = owner
         self.repo = repo
-        self.session = requests.Session()
-        retry = Retry(
-            total=4,
-            backoff_factor=0.8,
-            status_forcelist=(429, 500, 502, 503, 504),
-            allowed_methods=("GET",),
-        )
-        adapter = HTTPAdapter(max_retries=retry, pool_connections=16, pool_maxsize=16)
-        self.session.mount("https://", adapter)
-        self.session.headers.update(
-            {
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "Serverless-Coupling-Research-Analyzer/1.0",
-            }
+        self.token = token
+        self.save = save
+        self.base_dir = Path(cache_dir) if cache_dir else DEFAULT_CACHE_DIR
+        self.cache_path = self.base_dir / owner / repo
+        self.repo_path: Optional[Path] = None
+        self.reused_existing = False
+        self._temp_root: Optional[Path] = None
+
+    def _clone_url(self) -> str:
+        return f"https://github.com/{self.owner}/{self.repo}.git"
+
+    @staticmethod
+    def _is_valid_repo(path: Path) -> bool:
+        return (path / ".git").exists()
+
+    def _run_git_clone(
+        self, dest: Path, branch_ref: Optional[str], with_token: bool
+    ) -> subprocess.CompletedProcess[str]:
+        cmd: List[str] = ["git"]
+        cmd += ["clone", "--depth", "1", "--no-tags"]
+        if branch_ref:
+            cmd += ["--branch", branch_ref, "--single-branch"]
+        cmd += [self._clone_url(), str(dest)]
+
+        env = os.environ.copy()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        # Ignore machine-wide credential helpers/headers: a stale Git Credential
+        # Manager entry can otherwise turn a public clone into an auth failure.
+        # Pass the PAT through the child environment, not Git's command line.
+        git_config: List[Tuple[str, str]] = [
+            ("credential.helper", ""),
+            ("http.extraheader", ""),
+            # Git for Windows otherwise fails checkout for paths beyond MAX_PATH.
+            ("core.longpaths", "true"),
+        ]
+        if with_token and self.token:
+            basic_token = base64.b64encode(
+                f"x-access-token:{self.token}".encode("utf-8")
+            ).decode("ascii")
+            git_config.append(
+                ("http.extraheader", f"Authorization: Basic {basic_token}")
+            )
+        env["GIT_CONFIG_COUNT"] = str(len(git_config))
+        for index, (key, value) in enumerate(git_config):
+            env[f"GIT_CONFIG_KEY_{index}"] = key
+            env[f"GIT_CONFIG_VALUE_{index}"] = value
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            stdin=subprocess.DEVNULL,
         )
 
-    def _get_json(self, url: str, params: Optional[dict] = None) -> dict:
-        resp = self.session.get(url, params=params, timeout=30)
-        if resp.status_code == 403 and resp.headers.get("X-RateLimit-Remaining") == "0":
-            raise RuntimeError("GitHub API rate limit exceeded. Wait for reset or use another token.")
-        resp.raise_for_status()
-        return resp.json()
+    def _clone(self, dest: Path, branch_ref: Optional[str]) -> None:
+        proc = self._run_git_clone(dest, branch_ref, with_token=False)
+        if proc.returncode != 0 and self.token:
+            if dest.exists():
+                _remove_tree(dest)
+            proc = self._run_git_clone(dest, branch_ref, with_token=True)
 
-    def resolve_commit_sha(self, branch_ref: Optional[str] = None) -> str:
-        """Resolves the exact commit SHA for permalink generation."""
-        if not branch_ref:
-            repo_meta = self._get_json(f"{self.BASE_URL}/repos/{self.owner}/{self.repo}")
-            branch_ref = repo_meta["default_branch"]
-        commit_data = self._get_json(
-            f"{self.BASE_URL}/repos/{self.owner}/{self.repo}/commits/{branch_ref}"
-        )
-        return commit_data["sha"]
+        if proc.returncode != 0:
+            if dest.exists():
+                _remove_tree(dest)
+            details = (proc.stderr or proc.stdout or "").strip()
+            if not self.token:
+                details += (
+                    "\nHint: public repositories clone without a token; "
+                    "private repositories require GITHUB_TOKEN."
+                )
+            else:
+                details += (
+                    "\nHint: verify that the GitHub token is valid and has access "
+                    "to this repository. Public repositories are first cloned "
+                    "without authentication."
+                )
+            raise RuntimeError(
+                f"Failed to clone https://github.com/{self.owner}/{self.repo}: {details}"
+            )
 
-    def list_repo_files(self, commit_sha: str) -> List[RepoFile]:
-        """Fetches the full recursive file tree at commit_sha without cloning."""
-        tree_data = self._get_json(
-            f"{self.BASE_URL}/repos/{self.owner}/{self.repo}/git/trees/{commit_sha}",
-            params={"recursive": "1"},
-        )
+    def ensure_local_clone(self, branch_ref: Optional[str] = None) -> Path:
+        if self._is_valid_repo(self.cache_path):
+            self.repo_path = self.cache_path
+            self.reused_existing = True
+            return self.repo_path
+
+        if self.cache_path.exists():
+            raise RuntimeError(
+                f"Cache path exists but is not a git repository: {self.cache_path}. "
+                "Remove it or choose another cache directory."
+            )
+
+        if self.save:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            temp_root = Path(
+                tempfile.mkdtemp(prefix=f".{self.repo}_", dir=self.cache_path.parent)
+            )
+            clone_dest = temp_root / "repo"
+            try:
+                self._clone(clone_dest, branch_ref)
+                if self.cache_path.exists():
+                    self.repo_path = self.cache_path
+                    self.reused_existing = True
+                else:
+                    shutil.move(str(clone_dest), str(self.cache_path))
+                    self.repo_path = self.cache_path
+            finally:
+                _remove_tree(temp_root)
+            return self.repo_path
+
+        temp_root = Path(tempfile.mkdtemp(prefix=f"coupling_{self.owner}_{self.repo}_"))
+        clone_dest = temp_root / "repo"
+        try:
+            self._clone(clone_dest, branch_ref)
+        except Exception:
+            _remove_tree(temp_root)
+            raise
+        self._temp_root = temp_root
+        self.repo_path = clone_dest
+        return self.repo_path
+
+    def cleanup(self) -> None:
+        if self._temp_root is not None:
+            _remove_tree(self._temp_root)
+            self._temp_root = None
+
+    def __enter__(self) -> "LocalRepoClient":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.cleanup()
+
+    def list_repo_files(self) -> List[RepoFile]:
+        if self.repo_path is None:
+            raise RuntimeError("Repository clone has not been prepared yet.")
+
         files: List[RepoFile] = []
-        for item in tree_data.get("tree", []):
-            if item.get("type") != "blob":
-                continue
-            path = item["path"]
-            parts = set(Path(path).parts[:-1])
-            if parts & IGNORED_DIRS:
-                continue
-            size = int(item.get("size", 0))
-            if size == 0 or size > 1_000_000:
-                continue
-            rf = RepoFile(path=path, sha=item["sha"], size=size)
-            if rf.is_code or rf.is_config_or_iac:
+        root_path = self.repo_path
+        for root, dirs, filenames in os.walk(root_path):
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if d not in IGNORED_DIRS and not os.path.islink(os.path.join(root, d))
+            )
+            for filename in sorted(filenames):
+                full_path = Path(root) / filename
+                if full_path.is_symlink():
+                    continue
+                try:
+                    size = full_path.stat().st_size
+                except OSError:
+                    continue
+                if size == 0 or size > 1_000_000:
+                    continue
+                rel_path = full_path.relative_to(root_path).as_posix()
+                rf = RepoFile(path=rel_path, sha="", size=size)
+                if not (rf.is_code or rf.is_config_or_iac):
+                    continue
+                try:
+                    rf.content = full_path.read_bytes().decode("utf-8", errors="replace")
+                except OSError as exc:
+                    print(f"[WARN] Failed to read {rel_path}: {exc}", file=sys.stderr)
+                    continue
                 files.append(rf)
         return files
-
-    def fetch_file_content(self, repo_file: RepoFile) -> str:
-        """Downloads and decodes a single file blob via Git Blobs API."""
-        if repo_file.content:
-            return repo_file.content
-        blob_data = self._get_json(
-            f"{self.BASE_URL}/repos/{self.owner}/{self.repo}/git/blobs/{repo_file.sha}"
-        )
-        encoding = blob_data.get("encoding", "")
-        raw_content = blob_data.get("content", "")
-        if encoding == "base64":
-            decoded = base64.b64decode(raw_content).decode("utf-8", errors="replace")
-        else:
-            decoded = raw_content
-        repo_file.content = decoded
-        return decoded
-
-    def fetch_files_parallel(self, files: List[RepoFile], max_workers: int = 8) -> None:
-        """Fetches content for a batch of repository files concurrently."""
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {executor.submit(self.fetch_file_content, rf): rf for rf in files}
-            for future in concurrent.futures.as_completed(futures):
-                try:
-                    future.result()
-                except Exception as exc:
-                    rf = futures[future]
-                    print(f"[WARN] Failed to fetch {rf.path}: {exc}", file=sys.stderr)
-
-
-

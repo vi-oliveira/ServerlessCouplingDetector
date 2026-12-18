@@ -1,13 +1,13 @@
 try:
     from .github_client import (
-        GitHubRepoClient,
+        LocalRepoClient,
         load_github_token,
         normalize_provider,
         parse_github_url,
     )
 except ImportError:
     from github_client import (
-        GitHubRepoClient,
+        LocalRepoClient,
         load_github_token,
         normalize_provider,
         parse_github_url,
@@ -27,7 +27,7 @@ __all__ = [
     "RepoFile",
     "FunctionUnit",
     "IaCBinding",
-    "GitHubRepoClient",
+    "LocalRepoClient",
     "FunctionExtractor",
     "ServerlessCouplingAnalyzer",
     "load_github_token",

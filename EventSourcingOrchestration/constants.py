@@ -492,6 +492,67 @@ ORCHESTRATOR_CALL_PATTERNS: List[re.Pattern[str]] = [
     ),
 ]
 
+IAC_ORCHESTRATOR_CONSTRUCT_PATTERNS: List[re.Pattern[str]] = [
+    re.compile(
+        r"\b(?:new\s+(?:sfn\.)?StateMachine|CfnStateMachine|sfn\.Chain\.start|"
+        r"new\s+tasks\.(?:LambdaInvoke|StepFunctionsStartExecution|SnsPublish|"
+        r"SqsSendMessage|EventBridgePutEvents))\b"
+    ),
+]
+
+ROLE_EVIDENCE_CATEGORIES = {
+    "Origin": (
+        "event_sources",
+        "event_types",
+        "event_triggers",
+        "messaging",
+        "orchestration",
+        "orchestration_terms",
+        "sdk",
+        "configuration",
+    ),
+    "Destination": (
+        "event_sources",
+        "event_types",
+        "event_triggers",
+        "messaging",
+        "orchestration",
+        "orchestration_terms",
+        "sdk",
+        "configuration",
+    ),
+    "Orchestrator": (
+        "event_sources",
+        "event_types",
+        "event_triggers",
+        "messaging",
+        "orchestration",
+        "orchestration_terms",
+        "sdk",
+        "configuration",
+    ),
+}
+
+EVIDENCE_TOKEN_NOISE: Set[str] = {
+    "async",
+    "await",
+    "class",
+    "const",
+    "def",
+    "default",
+    "export",
+    "from",
+    "function",
+    "import",
+    "let",
+    "new",
+    "return",
+    "self",
+    "super",
+    "this",
+    "var",
+}
+
 # IaC construct lines that represent non-trigger infrastructure wiring (must be ignored)
 IAC_IGNORED_CONSTRUCT_PATTERNS: List[re.Pattern[str]] = [
     re.compile(r"\b(?:PolicyStatement|addToRolePolicy|ManagedPolicy|Role|ServicePrincipal)\b"),

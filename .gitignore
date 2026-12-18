@@ -1,4 +1,6 @@
 .env
 __pycache__
+.coupling_cache/
 
 *.txt
+*.csv

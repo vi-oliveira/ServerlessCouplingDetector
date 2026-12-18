@@ -56,6 +56,9 @@ class FunctionUnit:
     matched_lines: Dict[str, Set[int]] = field(
         default_factory=lambda: {"Origin": set(), "Destination": set(), "Orchestrator": set()}
     )
+    matched_keywords: Dict[str, Dict[int, Set[str]]] = field(
+        default_factory=lambda: {"Origin": {}, "Destination": {}, "Orchestrator": {}}
+    )
     outbound_channels: Set[str] = field(default_factory=set)
     inbound_channels: Set[str] = field(default_factory=set)
     invoked_targets: Set[str] = field(default_factory=set)
@@ -74,5 +77,13 @@ class IaCBinding:
     channel_name: str
     target_handler: str
     raw_snippet: str
+
+
+@dataclass
+class CouplingFinding:
+    file_path: str
+    line: int
+    roles: List[str]
+    keywords: List[str]
 
 
